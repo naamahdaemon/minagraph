@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mina-graph-explorer-v241';
+const CACHE_NAME = 'mina-graph-explorer-v246';
 const APP_BUILD_DATE = '2026-11-05';
 const FORCE_ACTIVATE_FROM_CACHE = 'mina-graph-explorer-v37';
 
@@ -266,6 +266,11 @@ async function cacheFirst(request) {
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
+
+  if (url.hostname === 'coins.llama.fi') {
+    event.respondWith(fetch(request));
+    return;
+  }
 
   if (request.method !== 'GET') {
     event.respondWith(fetch(request));

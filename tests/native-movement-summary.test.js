@@ -32,6 +32,56 @@ vm.runInNewContext(`${evmConfig}\n${evmChains}\n${alchemyEvmChains}\n${isEvmChai
 const summarize = context.result;
 const evmNode = "0x1111111111111111111111111111111111111111";
 const otherEvm = "0x2222222222222222222222222222222222222222";
+const tokenHelpers = [
+  "escapeHtmlText", "getTransactionTokenKey", "getTransactionTokenDescription",
+  "summarizeTokenMovements", "formatTokenMovement", "renderTokenMovementSummary",
+  "getTokenExplorerURL", "getMovementUsdValues", "getTokenUsdPriceId", "getTokenMovementBaseUnits"
+].map(name => source.match(new RegExp(`function ${name}\\([^]*?\\n\\}`))[0]).join("\n");
+vm.runInNewContext(`
+  const isTokenMovement = type => ["token_transfer", "token_mint", "token_burn", "nft_transfer"].includes(type);
+  const getKnownTokenInfo = () => null;
+  const getExplorerURL = (kind, address) => \`https://explorer.example/\${kind}/\${address}\`;
+  ${tokenHelpers}
+  tokenSummary = summarizeTokenMovements;
+  renderTokens = renderTokenMovementSummary;
+  getUsdValues = getMovementUsdValues;
+  getPriceId = getTokenUsdPriceId;
+`, context);
+const tokenTransfer = {
+  blockchain: "ethereum", command_type: "token_transfer", token_contract: otherEvm,
+  token_decimals: 6, token_symbol: "USDC", token_amount: "9007199254740993",
+  sender_key: otherEvm, receiver_key: evmNode, status: "applied"
+};
+const tokenRows = context.tokenSummary([
+  tokenTransfer,
+  { ...tokenTransfer, token_amount: "0x1", sender_key: evmNode, receiver_key: otherEvm },
+  { ...tokenTransfer, status: "reverted" },
+  { ...tokenTransfer, blockchain: "base" }
+], evmNode);
+assert.equal(tokenRows.length, 2);
+const ethereumToken = tokenRows.find(row => row.tx.blockchain === "ethereum");
+assert.equal(ethereumToken.incoming, 9007199254740993n);
+assert.equal(ethereumToken.outgoing, 1n);
+assert.match(context.renderTokens(tokenRows), /^<details[^>]+">/);
+assert.match(context.renderTokens(tokenRows, true), /^<details[^>]+ open>/);
+assert.match(context.renderTokens(tokenRows), /href="https:\/\/explorer\.example\/account\/0x222/);
+assert.doesNotMatch(context.renderTokens(tokenRows), /data-token-usd/);
+assert.match(context.renderTokens(tokenRows, false, true), /data-token-usd="balance"/);
+assert.equal(context.getPriceId(tokenTransfer), `ethereum:${otherEvm}`);
+assert.equal(context.getPriceId({ ...tokenTransfer, blockchain: "base" }), `base:${otherEvm}`);
+assert.equal(context.getUsdValues(2, 5, 3, 4).balance, 10);
+assert.equal(context.getUsdValues(2, 5, 3, 4).net, -2);
+assert.equal(context.getUsdValues(null, 5, 3, 4).net, null);
+const solanaToken = context.tokenSummary(
+  ["633.376188", "2.7", "4.7", "9.700000000000001"].map(token_amount => ({
+    ...tokenTransfer, blockchain: "solana", token_amount, sender_key: evmNode, receiver_key: otherEvm
+  })), evmNode
+)[0];
+assert.equal(solanaToken.outgoing, 650476188n, "Solana UI amounts must be converted to base units before summing");
+assert.equal(context.tokenSummary([
+  { ...solanaToken.tx, token_amount: "2" }, { ...solanaToken.tx, token_amount: "1e-6" }
+], evmNode)[0].outgoing, 2000001n);
+
 const bitcoinNode = "bc1q0wd209cv5k9pd9mhk7nspacywcj038xxdhnt5u";
 const bitcoinSenderA = "1Nb1ykSD7J5k4RFjJQGsrD9gxBE6jzfNa9";
 const bitcoinSenderB = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
