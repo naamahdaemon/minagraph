@@ -3587,6 +3587,14 @@ function initializeLayoutParameterHelp() {
 
 document.addEventListener("DOMContentLoaded", () => {
   initializeLegendDisclosures();
+  const tokenUsdCheckbox = document.getElementById("token-usd-enabled");
+  if (tokenUsdCheckbox) {
+    tokenUsdCheckbox.checked = tokenUsdEnabled();
+    tokenUsdCheckbox.addEventListener("change", () => {
+      localStorage.setItem(TOKEN_USD_STORAGE_KEY, String(tokenUsdCheckbox.checked));
+      if (selectedNode) showNodePanel(selectedNode, false);
+    });
+  }
   ensureCacheResetScript();
   panel = document.getElementById("side-panel");
   tooltip = document.getElementById("tooltip");
@@ -5699,24 +5707,11 @@ async function fetchSolanaTransactions(publicKey, limit, baseUrl) {
   const transactions = [];
 
   const hasDateRange = FETCH_START_TIMESTAMP !== null || FETCH_END_TIMESTAMP !== null;
-  const signatures = [];
-  let before;
-  let pageCount = 0;
-
-  do {
-    const pageLimit = hasDateRange ? 1000 : limit;
-    const options = { limit: pageLimit };
-    if (before) options.before = before;
-    const signaturesPayload = {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "getSignaturesForAddress",
-      params: [publicKey, options]
-    };
+  const rpc = async (method, params) => {
     const signaturesRes = await fetch(baseUrl, {
       method: "POST",
       headers,
-      body: JSON.stringify(signaturesPayload)
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
     });
     await assertApiResponse(signaturesRes, "Solana API");
     const signaturesJson = await signaturesRes.json();
@@ -5725,20 +5720,59 @@ async function fetchSolanaTransactions(publicKey, limit, baseUrl) {
       error.status = Number(signaturesJson.error.code) === 429 ? 429 : undefined;
       throw error;
     }
-    if (!Array.isArray(signaturesJson?.result)) throw new Error("Invalid Solana signature response");
-    const page = signaturesJson.result;
-    signatures.push(...(hasDateRange ? page.filter(sig => isTransactionInFetchDateRange(sig)) : page));
+    return signaturesJson?.result;
+  };
+  const loadSignatures = async (address, maxPages) => {
+    const signatures = [];
+    let before;
+    for (let pageCount = 0; !cancelRequested && pageCount < maxPages; pageCount++) {
+      const pageLimit = hasDateRange ? 1000 : Math.min(1000, limit - signatures.length);
+      if (pageLimit <= 0) break;
+      const options = { limit: pageLimit };
+      if (before) options.before = before;
+      const page = await rpc("getSignaturesForAddress", [address, options]);
+      if (!Array.isArray(page)) throw new Error("Invalid Solana signature response");
+      signatures.push(...(hasDateRange ? page.filter(sig => isTransactionInFetchDateRange(sig)) : page));
+      const oldest = page[page.length - 1];
+      const oldestTimestamp = oldest ? getTransactionTimestampMs(oldest) : null;
+      if (!oldest || page.length < pageLimit || signatures.length >= limit || oldest.signature === before ||
+          (FETCH_START_TIMESTAMP !== null && oldestTimestamp !== null && oldestTimestamp < FETCH_START_TIMESTAMP)) break;
+      before = oldest.signature;
+    }
+    return signatures;
+  };
 
-    const oldestTimestamp = page.length ? getTransactionTimestampMs(page[page.length - 1]) : null;
-    if (!hasDateRange || !page.length || page.length < pageLimit || signatures.length >= limit ||
-        (FETCH_START_TIMESTAMP !== null && oldestTimestamp !== null && oldestTimestamp < FETCH_START_TIMESTAMP)) break;
-    before = page[page.length - 1].signature;
-    pageCount++;
-  } while (!cancelRequested && pageCount < 200);
+  const walletSignatures = await loadSignatures(publicKey, 200);
+  const walletSignatureSet = new Set(walletSignatures.map(sig => sig.signature));
+  const signatures = new Map(walletSignatures.map(sig => [sig.signature, sig]));
+  const tokenPrograms = [
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+  ];
+  if (!cancelRequested) {
+    const lists = await Promise.allSettled(tokenPrograms.map(programId =>
+      rpc("getTokenAccountsByOwner", [publicKey, { programId }, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }])
+    ));
+    const accounts = [...new Set(lists.flatMap(result =>
+      result.status === "fulfilled" && Array.isArray(result.value?.value)
+        ? result.value.value.map(account => account.pubkey).filter(Boolean) : []
+    ))];
+    if (accounts.length > 24) console.warn("Solana token history is limited to 24 open token accounts.");
+    for (let offset = 0; !cancelRequested && offset < Math.min(accounts.length, 24); offset += 4) {
+      const pages = await Promise.allSettled(accounts.slice(offset, offset + 4).map(address => loadSignatures(address, 3)));
+      for (const result of pages) {
+        if (result.status !== "fulfilled") continue;
+        result.value.forEach(sig => {
+          if (!signatures.has(sig.signature)) signatures.set(sig.signature, sig);
+        });
+      }
+      if (pages.some(result => result.status === "rejected" && getApiErrorStatus(result.reason) === 429)) break;
+    }
+  }
 
-  if (pageCount >= 200) console.warn(`Solana date pagination stopped after 200 pages for ${publicKey}.`);
-
-  for (const sig of signatures.slice(0, limit)) {
+  const orderedSignatures = [...signatures.values()].sort((a, b) => (b.slot ?? 0) - (a.slot ?? 0));
+  for (const sig of orderedSignatures.slice(0, limit)) {
+    if (cancelRequested) break;
     const txPayload = {
       jsonrpc: "2.0",
       id: 1,
@@ -5772,7 +5806,8 @@ async function fetchSolanaTransactions(publicKey, limit, baseUrl) {
     const accountKeys = tx.transaction.message.accountKeys || [];
     const fallbackSender = accountKeys?.[0]?.pubkey || null;
     const blockTime = tx.blockTime ? `${tx.blockTime * 1000}` : null;
-    const command_type = getSolCommandType(tx);
+    const tokenAccountOnly = !walletSignatureSet.has(sig.signature);
+    const command_type = tokenAccountOnly ? "token_transfer" : getSolCommandType(tx);
 
     console.log("Detected command type:", command_type, "for tx:", tx.transaction.signatures[0], " sender:", fallbackSender);
 
@@ -5785,20 +5820,8 @@ async function fetchSolanaTransactions(publicKey, limit, baseUrl) {
     // === 1. SPL TOKEN TRANSFERS ===
     const preToken = tx.meta?.preTokenBalances || [];
     const postToken = tx.meta?.postTokenBalances || [];
-
-    for (const post of postToken) {
-      const pre = preToken.find(p => p.accountIndex === post.accountIndex);
-      const preAmount = parseFloat(pre?.uiTokenAmount?.uiAmount || "0");
-      const postAmount = parseFloat(post.uiTokenAmount?.uiAmount || "0");
-      const delta = postAmount - preAmount;
-
-      if (delta === 0) continue;
-
-      const account = accountKeys[post.accountIndex];
-      const tokenMint = post.mint;
-      const tokenDecimals = post.uiTokenAmount?.decimals || null;
+    const addTokenTransfer = (sender, receiver, tokenAccount, tokenMint, tokenDecimals, tokenAmount, transferId = null) => {
       const tokenName = getKnownTokenInfo?.(tokenMint)?.symbol || null;
-
       transactions.push({
         blockchain: 'solana',
         block_id: tx.slot,
@@ -5812,23 +5835,69 @@ async function fetchSolanaTransactions(publicKey, limit, baseUrl) {
         memo: "",
         status: tx.meta?.err ? "failed" : "applied",
         failure_reason: tx.meta?.err ? JSON.stringify(tx.meta.err) : null,
-        sender_key: delta < 0 ? post.owner : fallbackSender,
-        receiver_key: delta > 0 ? post.owner : null,
+        sender_key: sender,
+        receiver_key: receiver,
         sender_name: "noname",
         receiver_name: "noname",
         fee_payer_key: fallbackSender,
         chain_status: "canonical",
         block_hash: tx.slot,
         token_contract: tokenMint,
-        token_receiver: delta > 0 ? account.pubkey : null,
-        token_amount: Math.abs(delta).toString(),
+        token_receiver: tokenAccount,
+        token_amount: tokenAmount,
         token_name: tokenName,
         token_decimals: tokenDecimals,
+        transfer_id: transferId,
         r_thief: 0, s_thief: 0, r_scammer: 0, s_scammer: 0, r_spammer: 0, s_spammer: 0
       });
 
       hasTokenTransfer = true;
+    };
+
+    const tokenAccounts = new Map([...preToken, ...postToken].map(balance =>
+      [accountKeys[balance.accountIndex]?.pubkey, balance]));
+    const coveredTransfers = new Set();
+    const readTokenInstructions = (instructions, group) => {
+      instructions.forEach((instruction, index) => {
+        if (!["spl-token", "spl-token-2022"].includes(instruction.program) ||
+            !["transfer", "transferChecked"].includes(instruction.parsed?.type)) return;
+        const info = instruction.parsed.info || {};
+        const source = tokenAccounts.get(info.source);
+        const destination = tokenAccounts.get(info.destination);
+        const mint = info.mint || source?.mint;
+        if (!source?.owner || !destination?.owner || !mint || source.mint !== mint || destination.mint !== mint) return;
+        if (tokenAccountOnly && source.owner !== publicKey && destination.owner !== publicKey) return;
+        const decimals = info.tokenAmount?.decimals ?? source.uiTokenAmount?.decimals;
+        const raw = String(info.tokenAmount?.amount ?? info.amount ?? "");
+        if (!/^\d+$/.test(raw) || !Number.isInteger(decimals) || decimals < 0 || decimals > 255) return;
+        const digits = raw.padStart(decimals + 1, "0");
+        const amount = decimals ? `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}` : `${digits}.0`;
+        addTokenTransfer(source.owner, destination.owner, info.destination, mint, decimals, amount,
+          `${sig.signature}:spl:${group}:${index}`);
+        coveredTransfers.add(source.accountIndex);
+        coveredTransfers.add(destination.accountIndex);
+      });
+    };
+    if (!tx.meta?.err) {
+      readTokenInstructions(tx.transaction.message.instructions || [], "outer");
+      for (const group of tx.meta?.innerInstructions || []) {
+        readTokenInstructions(group.instructions || [], `inner:${group.index}`);
+      }
     }
+
+    for (const post of postToken) {
+      if (coveredTransfers.has(post.accountIndex) || (tokenAccountOnly && post.owner !== publicKey)) continue;
+      const pre = preToken.find(p => p.accountIndex === post.accountIndex);
+      const preAmount = parseFloat(pre?.uiTokenAmount?.uiAmount || "0");
+      const postAmount = parseFloat(post.uiTokenAmount?.uiAmount || "0");
+      const delta = postAmount - preAmount;
+      if (delta === 0) continue;
+
+      addTokenTransfer(delta < 0 ? post.owner : fallbackSender, delta > 0 ? post.owner : null,
+        delta > 0 ? accountKeys[post.accountIndex]?.pubkey : null,
+        post.mint, post.uiTokenAmount?.decimals ?? null, Math.abs(delta).toString());
+    }
+    if (tokenAccountOnly) continue;
 
     // === 2. NATIVE SOL TRANSFERS ===
     const preSol = tx.meta?.preBalances || [];
@@ -6332,6 +6401,7 @@ async function fetchTezosTransactions(tezosAddress, limit = 100) {
       chain_status: "canonical",
       block_hash: null,
       token_contract: tf.token.contract.address,
+      token_id: tf.token.tokenId,
       token_receiver: tf.to?.address || null,
       token_amount: tf.amount,
       token_name: cachedMeta?.name,
@@ -8171,6 +8241,7 @@ function getSortableNodeTransactionAmount(tx, field) {
   const value = parseNodeTransactionNumber(tx[field]);
   if (field === "amount" && isAlchemyEvmChain(tx.blockchain)) return value;
   if (field === "token_amount") {
+    if (tx.blockchain === "solana" && !/^0x/i.test(String(tx.token_amount ?? ""))) return value;
     const decimals = tx.token_decimals ?? getKnownTokenInfo(tx.token_contract)?.decimals ?? 18;
     return value / Math.pow(10, decimals);
   }
@@ -8536,6 +8607,255 @@ function renderNativeMovementSummary(rows, node) {
     </section>`).join("");
 }
 
+function getTokenMovementBaseUnits(tx, decimals) {
+  const raw = String(tx.token_amount ?? "");
+  if (/^0x[0-9a-f]+$/i.test(raw)) return BigInt(raw);
+  if (tx.blockchain !== "solana") return /^\d+$/.test(raw) ? BigInt(raw) : null;
+
+  // Solana transfers store UI amounts. RPC balances and other chains' token
+  // movements use base units. Normalize here, including previously saved graphs.
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) return null;
+  const decimal = /^(\d+)(?:\.(\d+))?$/.exec(raw);
+  if (decimal && (decimal[2] || "").replace(/0+$/, "").length <= decimals) {
+    return BigInt(decimal[1] + (decimal[2] || "").slice(0, decimals).padEnd(decimals, "0"));
+  }
+  if (!/^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(raw) || decimals > 100) return null;
+  const amount = Number(raw).toFixed(decimals).replace(".", "");
+  return /^\d+$/.test(amount) ? BigInt(amount) : null;
+}
+
+function summarizeTokenMovements(transactions, node) {
+  const rows = new Map();
+  for (const tx of transactions) {
+    const type = tx.label || tx.command_type;
+    if (!isTokenMovement(type) || type === "nft_transfer") continue;
+    const key = getTransactionTokenKey(tx);
+    if (!rows.has(key)) {
+      const { label, title } = getTransactionTokenDescription(tx);
+      const decimals = Number(tx.token_decimals ?? getKnownTokenInfo(tx.token_contract)?.decimals ?? (tx.blockchain === "tezos" ? 0 : 18));
+      rows.set(key, { tx, label, title, decimals, incoming: 0n, outgoing: 0n });
+    }
+    if (["failed", "error", "reverted"].includes(String(tx.status).toLowerCase())) continue;
+    const direction = getNodeTransactionDirection(tx, node);
+    const row = rows.get(key);
+    const amount = getTokenMovementBaseUnits(tx, row.decimals);
+    if (amount === null) continue;
+    if (direction === 1) row.incoming += amount;
+    if (direction === -1) row.outgoing += amount;
+  }
+  return [...rows.values()].sort((a, b) => a.label.localeCompare(b.label));
+}
+
+function formatTokenMovement(value, decimals) {
+  const units = 10n ** BigInt(Number.isInteger(decimals) && decimals >= 0 && decimals <= 255 ? decimals : 0);
+  const absolute = value < 0n ? -value : value;
+  const whole = (absolute / units).toLocaleString();
+  const fraction = (absolute % units).toString().padStart(units.toString().length - 1, "0").replace(/0+$/, "");
+  const separator = (1.1).toLocaleString().replace(/\p{Number}/gu, "");
+  return (value < 0n ? "−" : "") + whole + (fraction ? separator + fraction : "");
+}
+
+function renderTokenMovementSummary(rows, open, showUsd = false) {
+  const usd = kind => showUsd ? `<small data-token-usd="${kind}">Loading…</small>` : "";
+  return `<details class="native-movement-summary token-movement-summary"${open ? " open" : ""}>
+    <summary>Token movements (${rows.length})</summary>
+    <p class="native-movement-disclaimer">Balances are live for the tokens shown. Movements reflect loaded transfers matching the active filters.</p>
+    <div class="token-movement-rows${showUsd ? " token-movement-usd" : ""}">
+    ${rows.length ? rows.map(row => {
+      const net = row.incoming - row.outgoing;
+      const url = getTokenExplorerURL(row.tx);
+      const label = escapeHtmlText(row.label);
+      return `<section class="native-movement-row">
+        <h4 title="${escapeHtmlText(row.title)}">${url
+          ? `<a href="${escapeHtmlText(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+          : label}</h4>
+        <div><span>Current balance</span><strong data-token-balance>—</strong>${usd("balance")}</div>
+        <div><span>Incoming</span><strong>+${formatTokenMovement(row.incoming, row.decimals)}</strong>${usd("incoming")}</div>
+        <div><span>Outgoing</span><strong>−${formatTokenMovement(row.outgoing, row.decimals)}</strong>${usd("outgoing")}</div>
+        <div><span>Visible net</span><strong>${net >= 0n ? "+" : ""}${formatTokenMovement(net, row.decimals)}</strong>${usd("net")}</div>
+      </section>`;
+    }).join("") : '<p class="native-movement-empty">No token movement matches the active filters.</p>'}
+    </div>
+  </details>`;
+}
+
+const tokenBalanceCache = new Map();
+const tokenPriceCache = new Map();
+const TOKEN_USD_STORAGE_KEY = "minagraphTokenUsdEnabled";
+
+function tokenUsdEnabled() {
+  return localStorage.getItem(TOKEN_USD_STORAGE_KEY) !== "false";
+}
+
+function getTokenUsdPriceId(tx) {
+  if (tx.blockchain === "solana" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(tx.token_contract || "")) {
+    return `solana:${tx.token_contract}`;
+  }
+  if (!isEvmChain(tx.blockchain) || tx.token_id != null || !/^0x[0-9a-f]{40}$/i.test(tx.token_contract || "")) return null;
+  const chain = { gnosis: "xdai", polygon: "polygon", zksync: "era" }[tx.blockchain] || tx.blockchain;
+  return `${chain}:${tx.token_contract.toLowerCase()}`;
+}
+
+async function getTokenUsdPrices(rows, signal) {
+  const ids = [...new Set(rows.map(row => getTokenUsdPriceId(row.tx)).filter(Boolean))];
+  const missing = ids.filter(id => !(tokenPriceCache.get(id)?.expiresAt > Date.now()));
+  for (let offset = 0; offset < missing.length && !signal.aborted; offset += 40) {
+    const batch = missing.slice(offset, offset + 40);
+    try {
+      const { coins } = await fetchJsonWithApiError(
+        `https://coins.llama.fi/prices/current/${batch.join(",")}`, { signal }, "DefiLlama token prices"
+      );
+      for (const id of batch) {
+        const price = coins?.[id]?.price;
+        tokenPriceCache.set(id, {
+          value: Number.isFinite(price) && price > 0 ? price : null,
+          expiresAt: Date.now() + NATIVE_USD_PRICE_TTL
+        });
+      }
+    } catch (error) {
+      if (!signal.aborted) console.warn("Unable to load token USD prices:", error);
+    }
+  }
+  return new Map(ids.map(id => {
+    const cached = tokenPriceCache.get(id);
+    return [id, cached?.expiresAt > Date.now() ? cached.value : null];
+  }));
+}
+
+function formatMovementUsd(value) {
+  return `≈ ${value.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 })}`;
+}
+
+function getMovementUsdValues(price, balance, incoming, outgoing) {
+  const convert = value => Number.isFinite(value) && Number.isFinite(price) && Number.isFinite(value * price)
+    ? value * price : null;
+  return { balance: convert(balance), incoming: convert(incoming), outgoing: convert(outgoing), net: convert(incoming - outgoing) };
+}
+
+function renderConsolidatedUsdSummary(showTokenUsd) {
+  return `<section class="native-movement-summary consolidated-usd-summary" aria-label="Consolidated USD value">
+    <h3>Consolidated USD value</h3>
+    <p class="native-movement-disclaimer">${showTokenUsd
+      ? "Native assets and tokens shown in this panel, valued at current prices."
+      : "Native assets only. USD valuation for non-native tokens is disabled in Settings."}</p>
+    <div class="native-movement-row">
+      <div><span>Current balance</span><strong data-consolidated-usd="balance">Loading…</strong></div>
+      <div><span>Incoming</span><strong data-consolidated-usd="incoming">Loading…</strong></div>
+      <div><span>Outgoing</span><strong data-consolidated-usd="outgoing">Loading…</strong></div>
+      <div><span>Visible net</span><strong data-consolidated-usd="net">Loading…</strong></div>
+    </div>
+    <p class="native-movement-empty" data-consolidated-coverage aria-live="polite"></p>
+  </section>`;
+}
+
+function updateConsolidatedUsdSummary(container, values) {
+  if (!container?.isConnected) return;
+  for (const element of container.querySelectorAll("[data-consolidated-usd]")) {
+    const amounts = values.map(value => value[element.dataset.consolidatedUsd]).filter(Number.isFinite);
+    element.textContent = amounts.length
+      ? formatMovementUsd(amounts.reduce((sum, value) => sum + value, 0)) + (amounts.length < values.length ? " (partial)" : "")
+      : "Unavailable";
+  }
+  const partial = values.some(value => Object.values(value).some(amount => amount === null));
+  container.querySelector("[data-consolidated-coverage]").textContent = partial
+    ? "Assets with unavailable prices or balances are excluded from the affected totals." : "";
+}
+
+async function fetchTokenAccountBalance(tx, address) {
+  const chain = tx.blockchain;
+  const contract = tx.token_contract;
+  if (chain === "mina-devnet" && tx.token_id) {
+    const data = await requestMinaDevnetRosetta("/account/balance", {
+      network_identifier: window.MinaRosettaAdapter.NETWORK_IDENTIFIER,
+      account_identifier: { address, metadata: { token_id: tx.token_id } }
+    });
+    return BigInt(data.balances[0].value);
+  }
+  if (chain === "tezos" && contract && tx.token_id != null) {
+    const params = new URLSearchParams({ account: address, "token.contract": contract, "token.tokenId": tx.token_id, limit: 1 });
+    const balances = await fetchJsonWithApiError(`https://api.tzkt.io/v1/tokens/balances?${params}`, {}, "TzKT token balance API");
+    return BigInt(balances[0]?.balance ?? 0);
+  }
+
+  const isSolana = chain === "solana";
+  const target = isSolana ? "https://solana-mainnet.g.alchemy.com/v2/"
+    : chain === "cronos" ? "https://evm.cronos.org" : EVM_CHAIN_CONFIG[chain]?.endpoint;
+  if (!target || !contract) return null;
+  if (!isSolana && (!/^0x[0-9a-f]{40}$/i.test(contract) || !/^0x[0-9a-f]{40}$/i.test(address))) return null;
+  const method = isSolana ? "getTokenAccountsByOwner" : "eth_call";
+  const params = isSolana
+    ? [address, { mint: contract }, { encoding: "jsonParsed", commitment: "confirmed" }]
+    : [{ to: contract, data: `0x70a08231${address.slice(2).padStart(64, "0")}` }, "latest"];
+  const data = await fetchJsonWithApiError(`https://www.akirion.com:4664/proxy?url=${encodeURIComponent(target)}`, {
+    method: "POST",
+    headers: { "x-api-key": getNativeBalanceProxyApiKey(chain), "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
+  }, `${chain} token balance API`);
+  if (data.error) throw new Error(data.error.message);
+  return isSolana
+    ? data.result.value.reduce((sum, item) => sum + BigInt(item.account.data.parsed.info.tokenAmount.amount), 0n)
+    : BigInt(data.result);
+}
+
+let tokenPriceRequest;
+
+async function initializeTokenMovementSummary(section, rows, node, showUsd) {
+  tokenPriceRequest?.abort();
+  if (!section) return [];
+  const controller = new AbortController();
+  tokenPriceRequest = controller;
+  const balances = section.querySelectorAll("[data-token-balance]");
+  const prices = showUsd ? await getTokenUsdPrices(rows, controller.signal) : new Map();
+  if (controller.signal.aborted || !section.isConnected) return [];
+  const states = rows.map((row, index) => {
+    const price = prices.get(getTokenUsdPriceId(row.tx));
+    const units = 10 ** row.decimals;
+    const values = getMovementUsdValues(price, null, Number(row.incoming) / units, Number(row.outgoing) / units);
+    const container = balances[index].closest(".native-movement-row");
+    const renderUsd = kind => {
+      const target = container.querySelector(`[data-token-usd="${kind}"]`);
+      if (target) target.textContent = Number.isFinite(values[kind]) ? formatMovementUsd(values[kind]) : "Unavailable";
+    };
+    ["balance", "incoming", "outgoing", "net"].forEach(renderUsd);
+    return { row, values, units, price, renderUsd, element: balances[index], loaded: false };
+  });
+  let loading = false;
+  const load = async () => {
+    if (loading || !section.isConnected) return;
+    loading = true;
+    const worker = async () => {
+      while (section.isConnected) {
+        const state = states.find(item => !item.loaded && (section.open || Number.isFinite(item.price)));
+        if (!state) return;
+        state.loaded = true;
+        const { row, element } = state;
+        const key = JSON.stringify([normalizeAddressForChain(node, row.tx.blockchain), getTransactionTokenKey(row.tx)]);
+        element.textContent = "Loading…";
+        try {
+          let cached = tokenBalanceCache.get(key);
+          if (!cached || cached.expiresAt <= Date.now()) {
+            cached = { value: await fetchTokenAccountBalance(row.tx, node), expiresAt: Date.now() + NATIVE_BALANCE_TTL };
+            tokenBalanceCache.set(key, cached);
+          }
+          element.textContent = cached.value === null ? "Unavailable" : formatTokenMovement(cached.value, row.decimals);
+          if (cached.value !== null && Number.isFinite(state.price)) {
+            const usd = Number(cached.value) / state.units * state.price;
+            state.values.balance = Number.isFinite(usd) ? usd : null;
+          }
+        } catch {
+          element.textContent = "Unavailable";
+        }
+        state.renderUsd("balance");
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, rows.length) }, worker));
+    loading = false;
+  };
+  section.addEventListener("toggle", load);
+  await load();
+  return showUsd ? states.map(state => state.values) : [];
+}
+
 function supportsAddressWatch(chain) {
   if (isEvmChain(chain)) return EVM_CHAIN_CONFIG[chain].watchSupported !== false;
   return ["mina", "tezos", "solana"].includes(chain);
@@ -8668,40 +8988,40 @@ async function getNativeUsdPrices(rows) {
 }
 
 async function updateNativeMovementUsdValues(rows, node) {
-  if (!rows.length) return;
+  if (!rows.length) return [];
   let prices = {};
   try {
     prices = await getNativeUsdPrices(rows);
   } catch (error) {
     console.warn("Unable to load native asset USD prices:", error);
   }
-  if (selectedNode !== node) return;
-  rows.forEach(row => {
+  if (selectedNode !== node) return [];
+  return Promise.all(rows.map(async row => {
     const container = document.querySelector(`.native-movement-row[data-native-chain="${row.chain}"]`);
     const price = prices[row.chain];
-    if (!container) return;
-    fetchNativeAccountBalance(row.chain, node).then(balance => {
-      if (!container.isConnected || selectedNode !== node) return;
-      const balanceElement = container.querySelector("[data-native-balance]");
-      const balanceUsdElement = container.querySelector("[data-native-balance-usd]");
-      if (balanceElement) balanceElement.textContent = formatNativeMovementAmount(balance, row.symbol);
-      if (balanceUsdElement) balanceUsdElement.textContent = Number.isFinite(price)
-        ? `≈ ${(balance * price).toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 })}`
-        : "USD price unavailable";
-    }).catch(error => {
-      console.warn(`Unable to load ${row.chain} balance`, error);
-      const balanceElement = container.querySelector("[data-native-balance]");
-      const balanceUsdElement = container.querySelector("[data-native-balance-usd]");
-      if (balanceElement) balanceElement.textContent = "Unavailable";
-      if (balanceUsdElement) balanceUsdElement.textContent = "";
-    });
+    if (!container) return getMovementUsdValues(price, null, row.incoming, row.outgoing);
     [["incoming", row.incoming], ["outgoing", row.outgoing], ["net", row.net]].forEach(([kind, amount]) => {
       const target = container.querySelector(`[data-native-usd="${kind}"]`);
       if (target) target.textContent = Number.isFinite(price)
-        ? `≈ ${(amount * price).toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 })}`
+        ? formatMovementUsd(amount * price)
         : "USD price unavailable";
     });
-  });
+    let balance = null;
+    try {
+      balance = await fetchNativeAccountBalance(row.chain, node);
+    } catch (error) {
+      console.warn(`Unable to load ${row.chain} balance`, error);
+    }
+    const values = getMovementUsdValues(price, balance, row.incoming, row.outgoing);
+    if (container.isConnected && selectedNode === node) {
+      const balanceElement = container.querySelector("[data-native-balance]");
+      const balanceUsdElement = container.querySelector("[data-native-balance-usd]");
+      if (balanceElement) balanceElement.textContent = balance === null ? "Unavailable" : formatNativeMovementAmount(balance, row.symbol);
+      if (balanceUsdElement) balanceUsdElement.textContent = Number.isFinite(values.balance)
+        ? formatMovementUsd(values.balance) : "USD price unavailable";
+    }
+    return values;
+  }));
 }
 
 function getNodeTransactionSortValue(item, column, node) {
@@ -8956,6 +9276,9 @@ function showNodePanel(node, refreshExternalStatus = true) {
   const isFav = isFavorite(node, selectedBlockchain);
   const hasAmbiguousBitcoinRelations = visibleEdges.some(edge => graph.getEdgeAttribute(edge, "utxo_ambiguous") === true);
   const visibleTransactions = visibleEdges.map(edge => graph.getEdgeAttributes(edge));
+  const tokenMovementRows = summarizeTokenMovements(visibleTransactions, node);
+  const showTokenUsd = tokenUsdEnabled();
+  const tokenMovementsOpen = previouslySelectedNode === node && details.querySelector(".token-movement-summary")?.open;
   const nativeMovementSummary = includeBalanceRowsForVisibleChains(
     summarizeNativeMovements(visibleTransactions, node),
     visibleTransactions,
@@ -9050,6 +9373,8 @@ function showNodePanel(node, refreshExternalStatus = true) {
       <p class="native-movement-disclaimer">Current balance is live and independent of filters. Movements only include native transfers loaded in this graph and matching the active filters; fees, rewards/coinbase and unloaded activity may be absent.</p>
       ${renderNativeMovementSummary(nativeMovementSummary, node)}
     </section>
+    ${renderConsolidatedUsdSummary(showTokenUsd)}
+    ${renderTokenMovementSummary(tokenMovementRows, tokenMovementsOpen, showTokenUsd)}
     <p class="node-period">
       ${allTimestamps.length
         ? `Operations from ${new Date(currentRange[0]).toLocaleDateString()} to ${new Date(currentRange[1]).toLocaleDateString()}`
@@ -9232,7 +9557,11 @@ function showNodePanel(node, refreshExternalStatus = true) {
     
   details.innerHTML = html;
   initializeNativeMovementActions(nativeMovementSummary, node);
-  updateNativeMovementUsdValues(nativeMovementSummary, node);
+  const consolidatedUsd = details.querySelector(".consolidated-usd-summary");
+  Promise.all([
+    updateNativeMovementUsdValues(nativeMovementSummary, node),
+    initializeTokenMovementSummary(details.querySelector(".token-movement-summary"), tokenMovementRows, node, showTokenUsd)
+  ]).then(values => updateConsolidatedUsdSummary(consolidatedUsd, values.flat()));
   details.querySelector(".node-key-copy")?.addEventListener("click", event => copyNodeKey(node, event.currentTarget));
   if (previouslySelectedNode !== node) details.scrollTop = 0;
   

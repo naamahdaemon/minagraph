@@ -4629,6 +4629,27 @@
     color: var(--node-panel-text);
   }
 
+  .token-movement-summary > summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: bold;
+    color: var(--node-panel-text);
+  }
+
+  .token-movement-summary[open] > summary {
+    margin-bottom: 12px;
+  }
+
+  .token-movement-rows:not(.token-movement-usd) .native-movement-row > div,
+  .consolidated-usd-summary .native-movement-row > div {
+    grid-template-columns: minmax(75px, 1fr) minmax(0, 2fr);
+    overflow-wrap: anywhere;
+  }
+
+  .token-movement-usd .native-movement-row > div {
+    overflow-wrap: anywhere;
+  }
+
   .native-movement-disclaimer {
     margin: -3px 0 10px;
     color: var(--node-panel-muted);
