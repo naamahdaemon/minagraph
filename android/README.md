@@ -1,7 +1,8 @@
 # MinaGraph for Android
 
 The Android app is a Trusted Web Activity for `https://webapp.minagraph.com`.
-It uses the existing package ID `com.minagraph.app` and targets Android API 36.
+It uses the existing package ID `com.minagraph.app`, requires Android 7.0
+(API 24) for Google Play automatic protection, and targets Android API 36.
 
 ## Builds
 
