@@ -8,9 +8,13 @@ on:
         type: string
         required: true
       version_code:
-        description: 'Android version code greater than the last upload to Google Play'
+        description: 'Android version code (empty: generate from UTC build time)'
         type: string
-        required: true
+        required: false
+      draft_release:
+        description: 'Also create a GitHub release draft'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,9 +39,13 @@ jobs:
           VERSION_CODE: ${{ inputs.version_code }}
         run: |
           [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ -z "$VERSION_CODE" ]]; then
+            VERSION_CODE=$(( $(date -u +%s) - 1577836800 ))
+          fi
           [[ "$VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]]
           (( VERSION_CODE >= 10 && VERSION_CODE <= 2100000000 ))
           printf 'tag=android-v%s\n' "$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          printf 'code=%s\n' "$VERSION_CODE" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -45,6 +53,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: '8.13'
+          cache-read-only: true
       - run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"'
       - name: Build signed APK and Google Play AAB
         working-directory: android
@@ -53,7 +62,7 @@ jobs:
           MINAGRAPH_KEYSTORE_PASSWORD: ${{ secrets.MINAGRAPH_KEYSTORE_PASSWORD }}
           MINAGRAPH_KEY_PASSWORD: ${{ secrets.MINAGRAPH_KEY_PASSWORD }}
           MINAGRAPH_VERSION_NAME: ${{ inputs.version_name }}
-          MINAGRAPH_VERSION_CODE: ${{ inputs.version_code }}
+          MINAGRAPH_VERSION_CODE: ${{ steps.version.outputs.code }}
         run: |
           : "${MINAGRAPH_UPLOAD_KEYSTORE_BASE64:?Missing upload keystore secret}"
           : "${MINAGRAPH_KEYSTORE_PASSWORD:?Missing keystore password secret}"
@@ -64,16 +73,35 @@ jobs:
           unset MINAGRAPH_UPLOAD_KEYSTORE_BASE64
           gradle --no-daemon :app:lintRelease :app:assembleRelease :app:bundleRelease
       - name: Verify and package signed files
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
         run: |
           mkdir release
           cp android/app/build/outputs/apk/release/app-release.apk release/minagraph.apk
           cp android/app/build/outputs/bundle/release/app-release.aab release/minagraph.aab
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify release/minagraph.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs release/minagraph.apk > "$RUNNER_TEMP/minagraph-apk-certificate.txt"
           jarsigner -J-Duser.language=en -verify release/minagraph.aab > "$RUNNER_TEMP/minagraph-bundle-verification.txt"
           grep -q '^jar verified\.' "$RUNNER_TEMP/minagraph-bundle-verification.txt"
           if grep -qi 'unsigned entries' "$RUNNER_TEMP/minagraph-bundle-verification.txt"; then exit 1; fi
+          keytool -J-Duser.language=en -printcert -jarfile release/minagraph.aab > "$RUNNER_TEMP/minagraph-aab-certificate.txt"
+          apk_cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/minagraph-apk-certificate.txt")
+          aab_cert=$(sed -n 's/^[[:space:]]*SHA256: //p' "$RUNNER_TEMP/minagraph-aab-certificate.txt" | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          [[ "$apk_cert" =~ ^[0-9a-f]{64}$ && "$apk_cert" == "$aab_cert" ]]
           cd release
           sha256sum minagraph.apk minagraph.aab > SHA256SUMS.txt
+          sha256sum minagraph.aab > AAB-SHA256SUMS
+          printf 'Package: com.minagraph.app\nVersion name: %s\nVersion code: %s\nCommit: %s\nWorkflow run: %s\nSigning certificate SHA-256: %s\n' \
+            "$VERSION_NAME" "$VERSION_CODE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$aab_cert" > AAB-BUILD-INFO.txt
+      - name: Upload signed Google Play bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: minagraph-android-play-bundle
+          path: |
+            release/minagraph.aab
+            release/AAB-SHA256SUMS
+            release/AAB-BUILD-INFO.txt
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: minagraph-android-release
@@ -81,6 +109,7 @@ jobs:
           if-no-files-found: error
 
   draft-release:
+    if: inputs.draft_release
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -99,6 +128,6 @@ jobs:
           RELEASE_TAG: ${{ needs.build.outputs.tag }}
         run: |
           sha256sum -c SHA256SUMS.txt
-          gh release create "$RELEASE_TAG" minagraph.apk minagraph.aab SHA256SUMS.txt \
+          gh release create "$RELEASE_TAG" minagraph.apk minagraph.aab SHA256SUMS.txt AAB-BUILD-INFO.txt \
             --target "$GITHUB_SHA" --title "MinaGraph Android ${RELEASE_TAG#android-v}" \
             --notes "Signed Android APK and Android App Bundle for Google Play." --draft
