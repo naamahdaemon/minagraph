@@ -103,7 +103,7 @@ assert.equal(context.result(new Error('Network failure')), null);
 
 assert.match(script, /Reduce the number of nodes or transactions requested, wait a few minutes, then try again\./);
 assert.match(script, /await assertApiResponse\(res, "Minataur API"\)/);
-assert.match(script, /assertApiResponse\(toRes, `Alchemy \$\{blockchain\} transfers`\)/);
+assert.match(script, /assertApiResponse\(res, `Alchemy RPC \$\{method\}`\)/);
 assert.match(script, /callAlchemyRpc\(\s*url, apiKeyHeader, "eth_getTransactionReceipt", \[hash\]/);
 assert.match(script, /if \(!receiptData \|\| receiptData\.from == null \|\| receiptData\.to == null\)/);
 assert.doesNotMatch(script, /receiptData\.from == null \|\| receiptData\.to == null \|\| true/);
