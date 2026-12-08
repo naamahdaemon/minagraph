@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MinaGraph Privacy Policy</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font: 1rem/1.6 system-ui, sans-serif; margin: auto; max-width: 46rem; padding: 2rem 1.25rem 3rem; }
+    h1, h2 { line-height: 1.25; }
+    h2 { margin-top: 1.7rem; }
+    section + section { margin-top: 4rem; border-top: 1px solid; padding-top: 2rem; }
+  </style>
+</head>
+<body>
+  <nav aria-label="Navigation">
+    <a href="../">MinaGraph</a> · <a href="#fr" lang="fr">Français</a>
+  </nav>
+  <main>
+    <section id="en">
+      <h1>MinaGraph Privacy Policy</h1>
+      <p>This policy covers MinaGraph, its web app and its Android app (<code>com.minagraph.app</code>), operated by naamahdaemon.</p>
+      <h2>Blockchain searches and prices</h2>
+      <p>When you search or expand a graph, MinaGraph sends the public addresses, transaction identifiers and other query parameters needed to deliver the results. Requests go directly or through the Akirion proxy to the relevant providers, including Alchemy, Minataur, Mina Rosetta, MinaScan, TzKT, Cronos Explorer and mempool.space. Where a provider requires a user-supplied API token, MinaGraph sends it to authenticate the relevant requests. CoinGecko and DefiLlama receive asset identifiers for price lookups. Providers receiving requests directly can also see connection information, such as your IP address.</p>
+      <h2>Proxy security logs</h2>
+      <p>The Akirion proxy retains only connecting IP addresses and the requested URLs in its security logs, for 14 days. The logs are used for security. Request bodies are excluded from these logs. A requested URL can include query parameters.</p>
+      <h2>Settings, graphs and notifications</h2>
+      <p>MinaGraph keeps your settings, favourites and saved API tokens on your device in the site's local storage. These saved preferences are not synced to a MinaGraph server. Notification history is also kept on your device, in IndexedDB. You can remove this local data by clearing the site data in your browser or Android settings. Graph files you export stay wherever you save or share them.</p>
+      <p>If you allow push notifications, MinaGraph sends a randomly generated installation identifier and a Firebase Cloud Messaging token to its notification service. MinaGraph keeps the token and its associated identifier without a fixed retention limit so it can continue sending push notifications. The service keeps each watched address and its network until you remove it in MinaGraph. You can revoke notification permission in your browser or Android settings and contact us to request deletion of the server-side notification registration.</p>
+      <h2>Optional wallet connections and donations</h2>
+      <p>If you connect a wallet, your wallet provider or WalletConnect processes the connection and shares your public wallet address with MinaGraph. Donations are authorised in your wallet and recorded on the relevant public blockchain. MinaGraph never asks you to provide your wallet's private key or recovery phrase.</p>
+      <h2>Contact</h2>
+      <p>For privacy questions or requests to access, correct or delete data, email <a href="mailto:naamahdaemon@gmail.com">naamahdaemon@gmail.com</a>.</p>
+    </section>
+    <section id="fr" lang="fr">
+      <h1>Politique de confidentialité de MinaGraph</h1>
+      <p>Cette politique couvre MinaGraph, son application web et son application Android (<code>com.minagraph.app</code>), exploitées par naamahdaemon.</p>
+      <h2>Recherches sur les blockchains et cours</h2>
+      <p>Lorsque vous lancez une recherche ou développez un graphe, MinaGraph transmet les adresses publiques, identifiants de transaction et autres paramètres nécessaires à la recherche. Les requêtes passent directement ou via le proxy Akirion vers les fournisseurs concernés, notamment Alchemy, Minataur, Mina Rosetta, MinaScan, TzKT, Cronos Explorer et mempool.space. Lorsqu’un fournisseur exige un jeton API que vous avez renseigné, MinaGraph le transmet pour authentifier les requêtes concernées. CoinGecko et DefiLlama reçoivent les identifiants des actifs pour la recherche de cours. Les fournisseurs contactés directement peuvent également voir les informations de connexion, comme votre adresse IP.</p>
+      <h2>Journaux de sécurité du proxy</h2>
+      <p>Le proxy Akirion conserve uniquement les adresses IP de connexion et les URL demandées dans ses journaux de sécurité, pendant 14 jours. Ces journaux sont utilisés à des fins de sécurité. Le contenu des requêtes est exclu de ces journaux. Une URL demandée peut contenir des paramètres de requête.</p>
+      <h2>Paramètres, graphes et notifications</h2>
+      <p>MinaGraph conserve vos paramètres, favoris et jetons API enregistrés sur votre appareil, dans le stockage local du site. Ces préférences ne sont pas synchronisées avec un serveur MinaGraph. L’historique des notifications reste également sur votre appareil, dans IndexedDB. Vous pouvez supprimer ces données en effaçant les données de site depuis votre navigateur ou les réglages Android. Les fichiers de graphe exportés restent à l’emplacement où vous les enregistrez ou les partagez.</p>
+      <p>Si vous autorisez les notifications push, MinaGraph transmet un identifiant d’installation généré aléatoirement et un jeton Firebase Cloud Messaging à son service de notifications. MinaGraph conserve ce jeton et l’identifiant associé sans limite de durée prédéfinie afin de continuer à vous envoyer des notifications. Le service conserve chaque adresse surveillée et son réseau jusqu’à ce que vous retiriez cette adresse dans MinaGraph. Vous pouvez révoquer l’autorisation des notifications dans votre navigateur ou vos réglages Android et nous contacter pour demander la suppression de l’inscription aux notifications côté serveur.</p>
+      <h2>Connexion facultative d’un portefeuille et dons</h2>
+      <p>Si vous connectez un portefeuille, son fournisseur ou WalletConnect gère la connexion et communique votre adresse publique à MinaGraph. Les dons sont autorisés dans votre portefeuille et enregistrés sur la blockchain publique concernée. MinaGraph ne vous demande jamais la clé privée ni la phrase de récupération de votre portefeuille.</p>
+      <h2>Contact</h2>
+      <p>Pour toute question de confidentialité ou demande d’accès, de rectification ou de suppression de données, écrivez à <a href="mailto:naamahdaemon@gmail.com">naamahdaemon@gmail.com</a>.</p>
+    </section>
+  </main>
+</body>
+</html>
