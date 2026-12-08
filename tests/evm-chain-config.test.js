@@ -87,7 +87,7 @@ assert.equal(
 assert.match(source, /const edgeId = tx\.transfer_id\s*\? `\$\{txChain\}:\$\{tx\.transfer_id\}`/);
 assert.match(source, /async function recoverAlchemyCounterpartTransfers\(transfers, publicKey, blockchain, url, headers, baseParams\)/);
 assert.match(source, /fromBlock: transfer\.blockNum,[\s\S]*toBlock: transfer\.blockNum/);
-assert.match(source, /String\(transfer\.hash \|\| ""\)\.toLowerCase\(\) === request\.hash/);
+assert.match(source, /request\.hashes\.has\(String\(transfer\.hash \|\| ""\)\.toLowerCase\(\)\)/);
 assert.match(source, /async function recoverWalletErc20TransfersFromReceipts\(transfers, publicKey, url, headers, getReceiptData\)/);
 assert.match(source, /0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef/);
 assert.match(source, /method: "alchemy_getTokenMetadata"|"alchemy_getTokenMetadata"/);
@@ -97,4 +97,60 @@ assert.match(source, /rawContract\?\.decimals \?\? transfer\?\.rawContract\?\.de
 assert.match(source, /const receiptHashes = new Set\(receiptTransfers\.map/);
 assert.match(source, /transfer\.category === "erc20" &&[\s\S]*receiptHashes\.has/);
 
-console.log("EVM chain configuration tests passed");
+async function testAlchemyQueue() {
+  const queueSource = source.slice(source.indexOf("const alchemyRequestQueue"), source.indexOf("function parseAlchemyBlockTimestamp"));
+  const pages = source.match(/async function fetchAlchemyTransferPages\([^]*?\n\}/)[0];
+  const requests = [];
+  const resumeCounts = [];
+  let received = 0;
+  let time = 0;
+  let secondPageAttempts = 0;
+  let active = 0;
+  let maxActive = 0;
+  const context = {
+    Date: { now: () => time, parse: Date.parse },
+    Math: Object.assign(Object.create(Math), { random: () => 0 }),
+    sleep: async delay => { time += delay; },
+    appendLoaderLog: () => {},
+    logResumedAddressLoads: () => resumeCounts.push(received),
+    assertApiResponse: async response => assert.equal(response.ok, true),
+    fetch: async (url, init) => {
+      const { method, params } = JSON.parse(init.body);
+      const cursor = params[0]?.pageKey;
+      requests.push({ url, method, cursor, time });
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await Promise.resolve();
+      active--;
+      if (method === "eth_getBalance") return Response.json({ result: "0x0" });
+      if (!cursor) return Response.json({ result: { transfers: ["first"], pageKey: "page-two" } });
+      secondPageAttempts++;
+      if (secondPageAttempts === 1) return new Response(null, { status: 429, headers: { "Retry-After": "3" } });
+      if (secondPageAttempts === 2) return Response.json({ error: { code: 429 } });
+      return Response.json({ result: { transfers: ["second"] } });
+    }
+  };
+  vm.runInNewContext(`${queueSource}\n${pages}`, context);
+  const progress = { transfers: [], cursors: new Set(), pageKey: null, done: false };
+  const [results, balance] = await Promise.all([
+    context.fetchAlchemyTransferPages("ethereum", {}, {}, 2, progress, transfers => { received += transfers.length; }),
+    context.callAlchemyRpc("base", {}, "eth_getBalance")
+  ]);
+  assert.deepEqual(results, ["first", "second"]);
+  assert.equal(balance, "0x0");
+  assert.equal(maxActive, 2, "healthy requests overlap across chains");
+  assert.deepEqual(requests.map(request => request.url), ["ethereum", "base", "ethereum", "ethereum", "ethereum"]);
+  const retries = requests.filter(request => request.cursor === "page-two");
+  assert.equal(retries.length, 3);
+  assert.equal(retries[1].time - retries[0].time, 3000);
+  assert.equal(retries[2].time - retries[1].time, 2000);
+  assert.deepEqual(resumeCounts, [1, 1], "the loading log shows progress when each retry resumes");
+  assert.equal(vm.runInNewContext("alchemyConcurrency", context), 1);
+  await Promise.all(Array.from({ length: 11 }, () => context.callAlchemyRpc("base", {}, "eth_getBalance")));
+  assert.equal(vm.runInNewContext("alchemyConcurrency", context), 2, "throughput recovers after successful requests");
+}
+
+testAlchemyQueue().then(() => console.log("EVM chain configuration and Alchemy retry tests passed")).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

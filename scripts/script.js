@@ -4673,6 +4673,18 @@ function appendLoaderLog(message) {
   logEl.textContent = lines.join("\n");
 }
 
+const activeAddressLoads = new Set();
+
+function logAddressLoading(load, resumed = false) {
+  const { address, chain, level, received } = load;
+  const progress = resumed && received !== null ? ` (${received} tx received so far)` : "";
+  appendLoaderLog(`🔄 Loading tx for ${address.slice(0, 4)}…${address.slice(-4)} on ${chain} depth ${level}…${progress}`);
+}
+
+function logResumedAddressLoads() {
+  for (const load of activeAddressLoads) logAddressLoading(load, true);
+}
+
 function getColorByName(name) {
   if (!name || name === "noname") return "hsl(300, 100%, 65%)";
   if (!nameColorMap.has(name)) {
@@ -5698,7 +5710,7 @@ function getTokenTransferInfo(tx) {
   return result;
 }
 
-async function fetchSolanaTransactions(publicKey, limit, baseUrl) {
+async function fetchSolanaTransactions(publicKey, limit, baseUrl, load = null) {
   const headers = {
     'x-api-key': '2c57fa11-3463-47fa-802d-116c2dfff660',
     "Content-Type": "application/json"
@@ -5708,7 +5720,7 @@ async function fetchSolanaTransactions(publicKey, limit, baseUrl) {
 
   const hasDateRange = FETCH_START_TIMESTAMP !== null || FETCH_END_TIMESTAMP !== null;
   const rpc = async (method, params) => {
-    const signaturesRes = await fetch(baseUrl, {
+    const signaturesRes = await fetchAlchemy(baseUrl, {
       method: "POST",
       headers,
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
@@ -5786,7 +5798,7 @@ async function fetchSolanaTransactions(publicKey, limit, baseUrl) {
 
     let tx = null;
     try {
-    const txRes = await fetch(baseUrl, { method: "POST", headers, body: JSON.stringify(txPayload) });
+    const txRes = await fetchAlchemy(baseUrl, { method: "POST", headers, body: JSON.stringify(txPayload) });
     await assertApiResponse(txRes, "Solana API");
     const txJson = await txRes.json();
       if (txJson?.error) {
@@ -5796,6 +5808,7 @@ async function fetchSolanaTransactions(publicKey, limit, baseUrl) {
       }
       tx = txJson?.result;
       if (!tx) throw new Error("No tx result");
+      if (load) load.received++;
     } catch (err) {
       if (getApiErrorStatus(err) === 429) throw err;
       console.warn(`⚠️ Failed to fetch Solana tx ${sig.signature}: ${err.message}`);
@@ -6422,8 +6435,114 @@ async function fetchTezosTransactions(tezosAddress, limit = 100) {
 }
 
 
+const alchemyRequestQueue = [];
+let alchemyActiveRequests = 0;
+let alchemyConcurrency = 3;
+let alchemySuccessStreak = 0;
+let alchemyRequestSpacing = 0;
+let alchemyNextRequestAt = 0;
+let alchemyPausedUntil = 0;
+let alchemyRateLimitEpoch = 0;
+let alchemyResumePending = false;
+let alchemyWakeScheduled = false;
+let alchemyQueueFailure = null;
+
+function getAlchemyRetryDelay(retryAfter, attempt, now = Date.now()) {
+  const header = retryAfter?.trim() || "";
+  const seconds = /^\d+$/.test(header) ? Number(header) * 1000 : NaN;
+  const date = header ? Date.parse(header) - now : NaN;
+  const serverDelay = Number.isFinite(seconds) ? seconds : date;
+  const fallback = Math.min(30000, 1000 * 2 ** attempt);
+  return Math.max(fallback, Number.isFinite(serverDelay) ? serverDelay : 0) + Math.floor(Math.random() * 250);
+}
+
+function findAlchemyRateLimitError(payload) {
+  return (Array.isArray(payload) ? payload : [payload]).map(item => item?.error).find(error =>
+    Number(error?.code) === 429 || /compute units per second capacity/i.test(error?.message || "")
+  );
+}
+
+function fetchAlchemy(url, init) {
+  return new Promise((resolve, reject) => {
+    alchemyRequestQueue.push({ url, init, resolve, reject, attempt: 0, priorFailure: alchemyQueueFailure });
+    drainAlchemyQueue();
+  });
+}
+
+function drainAlchemyQueue() {
+  while (alchemyRequestQueue.length && alchemyActiveRequests < alchemyConcurrency) {
+    const request = alchemyRequestQueue[0];
+    if (request.priorFailure !== alchemyQueueFailure) {
+      alchemyRequestQueue.shift().reject(alchemyQueueFailure);
+      continue;
+    }
+    const delay = Math.max(alchemyPausedUntil, alchemyNextRequestAt) - Date.now();
+    if (delay > 0) {
+      if (!alchemyWakeScheduled) {
+        alchemyWakeScheduled = true;
+        sleep(delay).then(() => {
+          alchemyWakeScheduled = false;
+          drainAlchemyQueue();
+        });
+      }
+      return;
+    }
+    alchemyRequestQueue.shift();
+    if (alchemyResumePending) {
+      alchemyResumePending = false;
+      logResumedAddressLoads();
+    }
+    alchemyActiveRequests++;
+    alchemyNextRequestAt = Date.now() + alchemyRequestSpacing;
+    const epoch = alchemyRateLimitEpoch;
+    runAlchemyRequest(request, epoch).catch(request.reject).finally(() => {
+      alchemyActiveRequests--;
+      drainAlchemyQueue();
+    });
+  }
+}
+
+async function runAlchemyRequest(request, epoch) {
+  const response = await fetch(request.url, request.init);
+  let rpcError;
+  if (response.ok && request.init?.body) {
+    const json = await response.clone().json().catch(() => null);
+    rpcError = findAlchemyRateLimitError(json);
+  }
+  if (response.status !== 429 && !rpcError) {
+    if (response.ok && epoch === alchemyRateLimitEpoch && ++alchemySuccessStreak >= 12) {
+      alchemySuccessStreak = 0;
+      alchemyConcurrency = Math.min(6, alchemyConcurrency + 1);
+      alchemyRequestSpacing = Math.floor(alchemyRequestSpacing / 2);
+      if (alchemyRequestSpacing < 20) alchemyRequestSpacing = 0;
+    }
+    request.resolve(response);
+    return;
+  }
+
+  if (request.priorFailure !== alchemyQueueFailure) throw alchemyQueueFailure;
+  const delay = getAlchemyRetryDelay(response.headers.get("Retry-After"), request.attempt);
+  alchemyPausedUntil = Math.max(alchemyPausedUntil, Date.now() + delay);
+  if (epoch === alchemyRateLimitEpoch) {
+    alchemyRateLimitEpoch++;
+    alchemySuccessStreak = 0;
+    alchemyConcurrency = Math.max(1, Math.floor(alchemyConcurrency / 2));
+    alchemyRequestSpacing = Math.min(1000, Math.max(150, alchemyRequestSpacing * 2));
+    appendLoaderLog(`Alchemy rate limit reached. Retrying in ${Math.ceil(delay / 1000)} s…`);
+    alchemyResumePending = true;
+  }
+  if (request.attempt >= 5 || delay > 60000) {
+    const error = new Error(rpcError?.message || "Alchemy rate limit reached");
+    error.status = 429;
+    alchemyQueueFailure = error;
+    throw error;
+  }
+  request.attempt++;
+  alchemyRequestQueue.unshift(request);
+}
+
 async function callAlchemyRpc(url, headers, method, params = []) {
-  const res = await fetch(url, {
+  const res = await fetchAlchemy(url, {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
@@ -6468,10 +6587,10 @@ async function resolveAlchemyTransferTimestamps(transfers, blockchain, url, head
 
   // Some Alchemy networks omit metadata.blockTimestamp from asset transfers.
   // Resolve the missing values through batched standard JSON-RPC block calls.
-  const batchSize = 50;
+  const batchSize = 10;
   for (let offset = 0; offset < missingBlocks.length; offset += batchSize) {
     const blockBatch = missingBlocks.slice(offset, offset + batchSize);
-    const response = await fetch(url, {
+    const response = await fetchAlchemy(url, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(blockBatch.map((blockNumber, index) => ({
@@ -6548,17 +6667,19 @@ function getAlchemyTransferIdentity(transfer) {
 
 async function recoverAlchemyCounterpartTransfers(transfers, publicKey, blockchain, url, headers, baseParams) {
   const wallet = String(publicKey || "").toLowerCase();
-  const requests = [];
-  const requestKeys = new Set();
+  const requestsByBlock = new Map();
 
   const addRequest = (transfer, addressField) => {
     if (!transfer?.blockNum || !transfer?.hash) return;
     const hash = transfer.hash.toLowerCase();
-    const key = `${transfer.blockNum}:${addressField}:${hash}`;
-    if (requestKeys.has(key)) return;
-    requestKeys.add(key);
-    requests.push({
-      hash,
+    const key = `${transfer.blockNum}:${addressField}`;
+    const existing = requestsByBlock.get(key);
+    if (existing) {
+      existing.hashes.add(hash);
+      return;
+    }
+    requestsByBlock.set(key, {
+      hashes: new Set([hash]),
       params: {
         ...baseParams,
         fromBlock: transfer.blockNum,
@@ -6575,13 +6696,14 @@ async function recoverAlchemyCounterpartTransfers(transfers, publicKey, blockcha
     if (String(transfer.from || "").toLowerCase() === wallet) addRequest(transfer, "toAddress");
     if (String(transfer.to || "").toLowerCase() === wallet) addRequest(transfer, "fromAddress");
   }
+  const requests = [...requestsByBlock.values()];
   if (!requests.length) return [];
 
   const recovered = [];
-  const batchSize = 50;
+  const batchSize = 4;
   for (let offset = 0; offset < requests.length; offset += batchSize) {
     const requestBatch = requests.slice(offset, offset + batchSize);
-    const response = await fetch(url, {
+    const response = await fetchAlchemy(url, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(requestBatch.map((request, index) => ({
@@ -6601,7 +6723,7 @@ async function recoverAlchemyCounterpartTransfers(transfers, publicKey, blockcha
       const request = requestBatch[Number(item.id) - 1];
       if (!request) continue;
       for (const transfer of item?.result?.transfers || []) {
-        if (String(transfer.hash || "").toLowerCase() === request.hash) recovered.push(transfer);
+        if (request.hashes.has(String(transfer.hash || "").toLowerCase())) recovered.push(transfer);
       }
     }
   }
@@ -6705,7 +6827,28 @@ async function getAlchemyBlockRange(blockchain, url, headers) {
   return range;
 }
 
-async function fetchTransactionsFromAlchemy(publicKey, blockchain, limit) {
+const alchemyTransferProgress = new Map();
+
+async function fetchAlchemyTransferPages(url, headers, params, limit, progress, onPage) {
+  const maxCount = `0x${Math.min(250, limit).toString(16)}`;
+  while (!progress.done && progress.transfers.length < limit) {
+    const page = await callAlchemyRpc(url, headers, "alchemy_getAssetTransfers", [{
+      ...params,
+      maxCount,
+      ...(progress.pageKey ? { pageKey: progress.pageKey } : {})
+    }]);
+    if (!Array.isArray(page?.transfers)) throw new Error("Invalid Alchemy transfer page");
+    if (page.pageKey && progress.cursors.has(page.pageKey)) throw new Error("Alchemy returned a repeated transfer cursor");
+    progress.transfers.push(...page.transfers);
+    onPage?.(page.transfers);
+    progress.pageKey = page.pageKey;
+    progress.done = !page.pageKey;
+    if (page.pageKey) progress.cursors.add(page.pageKey);
+  }
+  return progress.transfers.slice(0, limit);
+}
+
+async function fetchTransactionsFromAlchemy(publicKey, blockchain, limit, load = null) {
   const baseUrls = {
     solana: `https://solana-mainnet.g.alchemy.com/v2/`,
     cronos: `https://explorer-api.cronos.org/mainnet/api/v2`,
@@ -6733,7 +6876,7 @@ async function fetchTransactionsFromAlchemy(publicKey, blockchain, limit) {
   console.log(`Calling ${blockchain.toUpperCase()}Scan API`);
 
   if (blockchain === 'solana') {
-    return await fetchSolanaTransactions(publicKey, limit, url);
+    return await fetchSolanaTransactions(publicKey, limit, url, load);
   }
 
   if (blockchain === 'cronos') {
@@ -6769,43 +6912,36 @@ async function fetchTransactionsFromAlchemy(publicKey, blockchain, limit) {
 
   const toParams = { ...baseParams, toAddress: publicKey };
   const fromParams = { ...baseParams, fromAddress: publicKey };
-
-  const [toRes, fromRes] = await Promise.all([
-    fetch(url, {
-      method: "POST",
-      headers: { ...apiKeyHeader, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 0,
-        method: "alchemy_getAssetTransfers",
-        params: [toParams]
-      })
-    }),
-    fetch(url, {
-      method: "POST",
-      headers: { ...apiKeyHeader, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "alchemy_getAssetTransfers",
-        params: [fromParams]
-      })
-    })
+  const progressKey = JSON.stringify([blockchain, publicKey, baseParams]);
+  const savedProgress = alchemyTransferProgress.get(progressKey);
+  alchemyTransferProgress.delete(progressKey);
+  const newDirection = () => ({ transfers: [], cursors: new Set(), pageKey: null, done: false });
+  const progress = savedProgress?.expiresAt > Date.now() ? savedProgress : { incoming: newDirection(), outgoing: newDirection() };
+  const received = new Set();
+  const onPage = load && (transfers => {
+    for (const transfer of transfers) {
+      const id = getAlchemyTransferIdentity(transfer);
+      if (id) received.add(id);
+    }
+    load.received = received.size;
+  });
+  onPage?.([...progress.incoming.transfers, ...progress.outgoing.transfers]);
+  const pages = await Promise.allSettled([
+    fetchAlchemyTransferPages(url, apiKeyHeader, toParams, limit, progress.incoming, onPage),
+    fetchAlchemyTransferPages(url, apiKeyHeader, fromParams, limit, progress.outgoing, onPage)
   ]);
-
-  await Promise.all([
-    assertApiResponse(toRes, `Alchemy ${blockchain} transfers`),
-    assertApiResponse(fromRes, `Alchemy ${blockchain} transfers`)
-  ]);
-
-  const [toJson, fromJson] = await Promise.all([toRes.json(), fromRes.json()]);
-  const rpcError = toJson?.error || fromJson?.error;
-  if (rpcError) {
-    const error = new Error(rpcError.message || `Alchemy ${blockchain} transfer request failed`);
-    error.status = Number(rpcError.code) === 429 ? 429 : undefined;
-    throw error;
+  const failure = pages.find(page => page.status === "rejected");
+  if (failure) {
+    if (getApiErrorStatus(failure.reason) === 429) {
+      progress.expiresAt = Date.now() + 2 * 60 * 1000;
+      alchemyTransferProgress.set(progressKey, progress);
+      if (alchemyTransferProgress.size > 16) alchemyTransferProgress.delete(alchemyTransferProgress.keys().next().value);
+    }
+    throw failure.reason;
   }
-  const initialTransfers = [...(toJson?.result?.transfers || []), ...(fromJson?.result?.transfers || [])];
+  const [{ value: incoming }, { value: outgoing }] = pages;
+
+  const initialTransfers = [...incoming, ...outgoing];
   let counterpartTransfers = [];
   try {
     counterpartTransfers = await recoverAlchemyCounterpartTransfers(
@@ -7546,7 +7682,7 @@ async function fetchTransactionsForKey2(publicKey, blockchain = selectedBlockcha
     }
 }
 
-async function fetchTransactionsForKey(publicKey, blockchain = selectedBlockchain, delay = 0) {
+async function fetchTransactionsForKey(publicKey, blockchain = selectedBlockchain, delay = 0, load = null) {
     const normalizedKey = normalizeAddressForChain(publicKey, blockchain);
       
     if (normalizedKey === "genesis") 
@@ -7612,7 +7748,7 @@ async function fetchTransactionsForKey(publicKey, blockchain = selectedBlockchai
             ? await window.BitcoinAdapter.fetchTransaction(normalizedKey)
             : await window.BitcoinAdapter.fetchAddressTransactions(normalizedKey, limit);
         } else if (isEvmChain(blockchain) || blockchain === "solana" || blockchain === "tezos") {
-          transactions = await fetchTransactionsFromAlchemy(normalizedKey, blockchain, limit);
+          transactions = await fetchTransactionsFromAlchemy(normalizedKey, blockchain, limit, load);
         }
 
         transactions = filterTransactionsByFetchDateRange(transactions);
@@ -7672,7 +7808,19 @@ async function buildGraphRecursively(publicKey, depth, level = 0, chainOverride 
   log_api_call(chain);
     
   while (pause) await new Promise(r => setTimeout(r, 100));
-  const transactions = await fetchTransactionsForKey(normalizedKey, chain, 1000);
+  if (cancelRequested) {
+    removeFetchProfile(chain, normalizedKey, profileSignature);
+    return;
+  }
+  const load = { address: normalizedKey, chain, level, received: isAlchemyEvmChain(chain) || chain === "solana" ? 0 : null };
+  let transactions;
+  logAddressLoading(load);
+  activeAddressLoads.add(load);
+  try {
+    transactions = await fetchTransactionsForKey(normalizedKey, chain, 1000, load);
+  } finally {
+    activeAddressLoads.delete(load);
+  }
 
   // fetchTransactionsForKey only records the address as visited after a
   // successful API response. Failed requests must remain retryable.
@@ -8899,7 +9047,10 @@ function getNativeBalanceProxyApiKey(chain) {
 }
 
 async function fetchJsonWithApiError(url, options, label) {
-  const response = await fetch(url, options);
+  const target = new URL(url, location.href);
+  const upstream = new URL(target.searchParams.get("url") || target.href, target);
+  const request = upstream.hostname.endsWith(".alchemy.com") ? fetchAlchemy : fetch;
+  const response = await request(url, options);
   await assertApiResponse(response, label);
   return response.json();
 }

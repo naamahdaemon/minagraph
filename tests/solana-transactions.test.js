@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const http = require('node:http');
 
 const source = fs.readFileSync(path.join(__dirname, '../scripts/script.js'), 'utf8');
-const adapter = source.match(/async function fetchSolanaTransactions\(publicKey, limit, baseUrl\) \{[\s\S]*?\n\}/)[0];
+const adapter = source.match(/async function fetchSolanaTransactions\(publicKey, limit, baseUrl, load = null\) \{[\s\S]*?\n\}/)[0];
 const classifier = source.match(/function getSolCommandType\(tx\) \{[\s\S]*?\n\}/)[0];
 
 async function main() {
@@ -106,7 +106,7 @@ async function main() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const context = vm.createContext({
-      fetch, console, FETCH_START_TIMESTAMP: null, FETCH_END_TIMESTAMP: null,
+      fetchAlchemy: fetch, console, FETCH_START_TIMESTAMP: null, FETCH_END_TIMESTAMP: null,
       cancelRequested: false,
       getTransactionTimestampMs: () => null,
       assertApiResponse: async response => assert.equal(response.status, 200),
