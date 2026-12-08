@@ -1,0 +1,46 @@
+plugins {
+    id "com.android.application"
+}
+
+def uploadKeystorePath = System.getenv("MINAGRAPH_UPLOAD_KEYSTORE")
+def uploadKeystorePassword = System.getenv("MINAGRAPH_KEYSTORE_PASSWORD")
+def uploadKeyPassword = System.getenv("MINAGRAPH_KEY_PASSWORD")
+def releaseVersionCode = providers.environmentVariable("MINAGRAPH_VERSION_CODE").orElse("10")
+def releaseVersionName = providers.environmentVariable("MINAGRAPH_VERSION_NAME").orElse("1.0.9")
+
+android {
+    namespace "com.minagraph.app"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.minagraph.app"
+        minSdk 23
+        targetSdk 36
+        versionCode releaseVersionCode.get().toInteger()
+        versionName releaseVersionName.get()
+    }
+
+    signingConfigs {
+        if (uploadKeystorePath && uploadKeystorePassword && uploadKeyPassword) {
+            release {
+                storeFile file(uploadKeystorePath)
+                storePassword uploadKeystorePassword
+                keyAlias "minagraph-upload"
+                keyPassword uploadKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (signingConfigs.findByName("release")) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation "com.google.androidbrowserhelper:androidbrowserhelper:2.7.2"
+}
