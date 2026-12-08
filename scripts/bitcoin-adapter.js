@@ -217,7 +217,7 @@
   async function fetchAddressTransactions(address, limit, options = {}) {
     if (!isBitcoinAddress(address)) throw new Error("Invalid Bitcoin mainnet address");
     const safeLimit = Math.max(1, Math.floor(Number(limit) || 1));
-    const fetchImpl = options.fetchImpl || fetch;
+    const fetchImpl = options.fetchImpl || (options.apiKey && globalThis.fetchAlchemy) || fetch;
     return options.apiKey
       ? fetchFromAlchemy(address, safeLimit, options.apiKey, fetchImpl)
       : fetchFromMempool(address, safeLimit, fetchImpl);
