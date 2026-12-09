@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mina-graph-explorer-v250';
+const CACHE_NAME = 'mina-graph-explorer-v251';
 const APP_BUILD_DATE = '2026-11-05';
 const FORCE_ACTIVATE_FROM_CACHE = 'mina-graph-explorer-v37';
 
@@ -162,6 +162,7 @@ const STATIC_ASSETS = [
   '/scripts/adaptive-viewport.js',
   '/scripts/bitcoin-adapter.js',
   '/scripts/mina-rosetta-adapter.js',
+  '/scripts/donations.js',
   '/scripts/walletconnect-donations.bundle.js',
   '/scripts/sigma.umd.js',
   '/scripts/forceAtlas.js',

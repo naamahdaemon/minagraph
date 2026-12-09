@@ -82,7 +82,9 @@ function walletLinks(kind, uri) {
   if (kind === "mina") return [];
   return [
     { label: "Open MetaMask", href: `https://metamask.app.link/wc?uri=${encodeURIComponent(uri)}` },
-    { label: "Open Trust Wallet", href: `https://link.trustwallet.com/wc?uri=${encodeURIComponent(uri)}` }
+    { label: "Open Trust Wallet", href: isMobileDevice()
+      ? `trust://wc?uri=${encodeURIComponent(uri)}`
+      : `https://link.trustwallet.com/wc?uri=${encodeURIComponent(uri)}` }
   ];
 }
 
@@ -92,13 +94,15 @@ function showWalletRequestPrompt(kind) {
   ui.title.textContent = "Approve transaction";
   ui.message.textContent = "Approve and sign the transaction in your wallet, then return to Minagraph.";
   ui.wallets.innerHTML = "";
-  ui.links.innerHTML = kind === "mina" && isMobileDevice()
+  ui.links.innerHTML = kind === "trust"
+    ? '<a class="wallet-connect-primary" href="trust://" rel="noreferrer">Open Trust Wallet</a>'
+    : kind === "mina" && isMobileDevice()
     ? '<a class="wallet-connect-primary" href="aurowallet://" rel="noreferrer">Open Auro</a>'
     : "";
   ui.copy.hidden = true;
   ui.qrToggle.hidden = true;
   ui.qrBox.hidden = true;
-  ui.cancel.hidden = false;
+  ui.cancel.hidden = kind === "trust";
   ui.cancel.onclick = cancelPrompt;
 }
 
@@ -130,6 +134,20 @@ function showConnectionPrompt({ kind, uri, message }) {
     if (!ui.qrBox.hidden) renderQr(uri);
   };
   ui.cancel.onclick = cancelPrompt;
+}
+
+async function requestEvmApproval(provider, send) {
+  const peer = provider.session?.peer?.metadata;
+  const isTrustWallet = /trust\s*wallet/i.test(peer?.name || "") || /^trust:\/\//i.test(peer?.redirect?.native || "");
+  if (!provider.__minagraphWalletConnect || !isMobileDevice() || !isTrustWallet) return send();
+
+  const request = send();
+  showWalletRequestPrompt("trust");
+  try {
+    return await request;
+  } finally {
+    closePrompt();
+  }
 }
 
 function chooseInstalledEvmProvider(providers) {
@@ -183,6 +201,10 @@ function registerEip6963() {
 
 function availableEvmProviders() {
   const providers = [...installedEvmProviders.values()];
+  const trustProvider = window.trustwallet?.ethereum;
+  if (trustProvider?.request && !providers.some(item => item.provider === trustProvider)) {
+    providers.push({ info: { name: "Trust Wallet" }, provider: trustProvider });
+  }
   if (window.ethereum && !providers.some(item => item.provider === window.ethereum)) {
     providers.push({
       info: { name: window.ethereum.isMetaMask ? "MetaMask" : window.ethereum.isTrust ? "Trust Wallet" : "Browser wallet" },
@@ -409,6 +431,7 @@ async function getMinaProvider(injectedProvider) {
 registerEip6963();
 window.MinagraphWallets = Object.freeze({
   connectEvmProvider,
+  requestEvmApproval,
   getMinaProvider,
   availableEvmProviders
 });

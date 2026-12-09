@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const html = fs.readFileSync(path.resolve(__dirname, "..", "index.html"), "utf8");
 const wallets = fs.readFileSync(path.resolve(__dirname, "..", "scripts", "walletconnect-donations.js"), "utf8");
@@ -42,6 +43,21 @@ assert.match(wallets, /polygon-bor-rpc\.publicnode\.com/);
 assert.match(wallets, /display_uri/);
 assert.match(wallets, /metamask\.app\.link\/wc/);
 assert.match(wallets, /link\.trustwallet\.com\/wc/);
+const walletLinks = wallets.match(/function walletLinks\([^]*?\n\}/)[0];
+const approval = wallets.match(/async function requestEvmApproval\([^]*?\n\}/)[0];
+const prompts = [];
+const mobile = vm.createContext({
+  isMobileDevice: () => true,
+  showWalletRequestPrompt: kind => prompts.push(kind),
+  closePrompt: () => prompts.push("closed")
+});
+vm.runInContext(`${walletLinks}\n${approval}`, mobile);
+const pairing = "wc:topic@2?relay-protocol=irn&symKey=example";
+const trustLink = new URL(mobile.walletLinks("evm", pairing).find(item => item.label === "Open Trust Wallet").href);
+assert.equal(trustLink.protocol, "trust:");
+assert.equal(trustLink.hostname, "wc");
+assert.equal(trustLink.searchParams.get("uri"), pairing);
+assert.match(donations, /0xF1CD12Cc279DaA3865FB88a5d0a3e208b01F0571/);
 assert.match(wallets, /aurowallet:\/\/wc/);
 assert.match(donations, /MinagraphWallets\.connectEvmProvider\(connectionChainId\)/);
 assert.match(donations, /method: "eth_sendTransaction"/);
@@ -54,7 +70,20 @@ assert.match(html, /id="donation-network"/);
 assert.match(app, /MinagraphWallets\.getMinaProvider\(injectedProvider\)/);
 assert.match(css, /\.wallet-connect-modal\s*\{/);
 assert.match(css, /\.wallet-connect-card \[hidden\]\s*\{[\s\S]*?display: none !important/);
-assert.match(worker, /mina-graph-explorer-v250/);
+assert.match(worker, /mina-graph-explorer-v251/);
 assert.match(worker, /\/scripts\/walletconnect-donations\.bundle\.js/);
 
-console.log("WalletConnect donation tests passed");
+mobile.requestEvmApproval({
+  __minagraphWalletConnect: true,
+  session: { peer: { metadata: { name: "Trust Wallet" } } }
+}, async () => {
+  prompts.push("requested");
+  return "example hash";
+}).then(hash => {
+  assert.equal(hash, "example hash");
+  assert.deepEqual(prompts, ["requested", "trust", "closed"]);
+  console.log("WalletConnect donation tests passed");
+}).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
