@@ -1346,7 +1346,7 @@ const DONATION_ADDRESS = "B62qrZNc5YzuBzSaCPSNRASCkPjKosaj3zYZELM6X5nCsha6rEh6s8
 
 /*
 const WALLETCONNECT_PROJECT_ID = "e7c987c4886cb9b77abbda154818712e"; // à créer sur https://cloud.walletconnect.com/
-const EVM_DONATION_ADDRESS = "0x52356a419879331172c1326909316bb8205071e0"; // replace with your address
+const EVM_DONATION_ADDRESS = "0xF1CD12Cc279DaA3865FB88a5d0a3e208b01F0571";
 
 const ERC20_ADDRESSES = {
   USDT: {
