@@ -1,4 +1,4 @@
-const EVM_DONATION_ADDRESS = "0x52356a419879331172c1326909316bb8205071e0";
+const EVM_DONATION_ADDRESS = "0xF1CD12Cc279DaA3865FB88a5d0a3e208b01F0571";
 
 const ERC20_ADDRESSES = {
     USDT: {
@@ -110,7 +110,7 @@ async function sendEVMDonation() {
         if (token === "native") {
             if (provider.__minagraphWalletConnect) {
                 const from = await signer.getAddress();
-                const hash = await provider.request({
+                const hash = await window.MinagraphWallets.requestEvmApproval(provider, () => provider.request({
                     method: "eth_sendTransaction",
                     params: [{
                         from,
@@ -119,7 +119,7 @@ async function sendEVMDonation() {
                         gas: "0x5208",
                         data: "0x"
                     }]
-                });
+                }));
                 tx = { hash, wait: () => ethersProvider.waitForTransaction(hash) };
             } else {
                 tx = await signer.sendTransaction({
@@ -148,7 +148,8 @@ async function sendEVMDonation() {
                 throw new Error(`Insufficient ${token} balance. Available: ${ethers.formatUnits(balance, decimals)} ${token}`);
             }
             
-            tx = await contract.transfer(EVM_DONATION_ADDRESS, value);
+            tx = await window.MinagraphWallets.requestEvmApproval(provider,
+                () => contract.transfer(EVM_DONATION_ADDRESS, value));
         }
 
         showStatus(`Transaction sent! Hash: ${tx.hash}`, 'success');
