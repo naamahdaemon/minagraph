@@ -44,6 +44,10 @@ assert.match(wallets, /display_uri/);
 assert.match(wallets, /metamask\.app\.link\/wc/);
 assert.match(wallets, /link\.trustwallet\.com\/wc/);
 const walletLinks = wallets.match(/function walletLinks\([^]*?\n\}/)[0];
+const approvalLink = wallets.match(/function trustWalletApprovalLink\([^]*?\n\}/)[0];
+const getApprovalLink = vm.runInNewContext(`${approvalLink}\ntrustWalletApprovalLink`);
+assert.equal(getApprovalLink("Android"), "intent://#Intent;scheme=trust;package=com.wallet.crypto.trustapp;end");
+assert.equal(getApprovalLink("iPhone"), "trust://");
 const approval = wallets.match(/async function requestEvmApproval\([^]*?\n\}/)[0];
 const prompts = [];
 const mobile = vm.createContext({
@@ -70,7 +74,7 @@ assert.match(html, /id="donation-network"/);
 assert.match(app, /MinagraphWallets\.getMinaProvider\(injectedProvider\)/);
 assert.match(css, /\.wallet-connect-modal\s*\{/);
 assert.match(css, /\.wallet-connect-card \[hidden\]\s*\{[\s\S]*?display: none !important/);
-assert.match(worker, /mina-graph-explorer-v251/);
+assert.match(worker, /mina-graph-explorer-v252/);
 assert.match(worker, /\/scripts\/walletconnect-donations\.bundle\.js/);
 
 mobile.requestEvmApproval({
