@@ -98565,13 +98565,19 @@ ${e11.length}`, n21 = new TextEncoder().encode(t45 + e11);
     ui2.modal.hidden = false;
     ui2.title.textContent = "Approve transaction";
     ui2.message.textContent = "Approve and sign the transaction in your wallet, then return to Minagraph.";
+    if (kind === "trust" && /Android/i.test(navigator.userAgent)) {
+      ui2.message.textContent += " If the button does not switch apps, open Trust Wallet from recent apps to approve the pending request.";
+    }
     ui2.wallets.innerHTML = "";
-    ui2.links.innerHTML = kind === "trust" ? '<a class="wallet-connect-primary" href="trust://" rel="noreferrer">Open Trust Wallet</a>' : kind === "mina" && isMobileDevice() ? '<a class="wallet-connect-primary" href="aurowallet://" rel="noreferrer">Open Auro</a>' : "";
+    ui2.links.innerHTML = kind === "trust" ? `<a class="wallet-connect-primary" href="${trustWalletApprovalLink()}" rel="noreferrer">Open Trust Wallet</a>` : kind === "mina" && isMobileDevice() ? '<a class="wallet-connect-primary" href="aurowallet://" rel="noreferrer">Open Auro</a>' : "";
     ui2.copy.hidden = true;
     ui2.qrToggle.hidden = true;
     ui2.qrBox.hidden = true;
     ui2.cancel.hidden = kind === "trust";
     ui2.cancel.onclick = cancelPrompt;
+  }
+  function trustWalletApprovalLink(userAgent = navigator.userAgent) {
+    return /Android/i.test(userAgent) ? "intent://#Intent;scheme=trust;package=com.wallet.crypto.trustapp;end" : "trust://";
   }
   function showConnectionPrompt({ kind, uri, message }) {
     const ui2 = elements();
