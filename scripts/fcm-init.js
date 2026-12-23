@@ -14,7 +14,7 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const messaging = getMessaging(app);
 
-const androidRegistration = /^#android-push=([0-9a-f-]{36})$/i.exec(window.location.hash);
+const androidRegistration = /^#android-push(?:=|%3D)([0-9a-f-]{36})$/i.exec(window.location.hash);
 if (androidRegistration) {
   const [, installationId] = androidRegistration;
   history.replaceState(history.state, "", window.location.pathname + window.location.search);

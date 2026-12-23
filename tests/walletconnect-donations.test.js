@@ -74,7 +74,7 @@ assert.match(html, /id="donation-network"/);
 assert.match(app, /MinagraphWallets\.getMinaProvider\(injectedProvider\)/);
 assert.match(css, /\.wallet-connect-modal\s*\{/);
 assert.match(css, /\.wallet-connect-card \[hidden\]\s*\{[\s\S]*?display: none !important/);
-assert.match(worker, /mina-graph-explorer-v253/);
+assert.match(worker, /mina-graph-explorer-v254/);
 assert.match(worker, /\/scripts\/walletconnect-donations\.bundle\.js/);
 
 mobile.requestEvmApproval({
