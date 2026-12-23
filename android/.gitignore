@@ -7,3 +7,4 @@ local.properties
 *.p12
 *.apk
 *.aab
+app/google-services.json

@@ -11,6 +11,13 @@
         android:manageSpaceActivity="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
         android:theme="@style/AppTheme">
         <meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
+        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
+
+        <service android:name=".MinagraphMessagingService" android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <activity
             android:name="com.google.androidbrowserhelper.trusted.NotificationPermissionRequestActivity"
@@ -68,6 +75,15 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="webapp.minagraph.com" />
+            </intent-filter>
+        </activity>
+
+        <activity android:name=".PushRegistrationActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="minagraph" android:host="push-registration" />
             </intent-filter>
         </activity>
     </application>

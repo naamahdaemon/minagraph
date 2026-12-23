@@ -14,6 +14,18 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const messaging = getMessaging(app);
 
+const androidRegistration = /^#android-push=([0-9a-f-]{36})$/i.exec(window.location.hash);
+if (androidRegistration) {
+  const [, installationId] = androidRegistration;
+  history.replaceState(history.state, "", window.location.pathname + window.location.search);
+  const link = document.createElement("a");
+  link.textContent = "Enable Android notifications";
+  link.className = "control-button command-button";
+  const query = new URLSearchParams({ installationId, userId: getOrCreateUserId() });
+  link.href = `intent://push-registration?${query}#Intent;scheme=minagraph;package=com.minagraph.app;end`;
+  document.getElementById("notification-button")?.after(link);
+}
+
 // Enregistrement du SW et récupération du token FCM
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker
