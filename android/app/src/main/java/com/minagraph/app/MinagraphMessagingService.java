@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
 
@@ -20,7 +21,9 @@ import org.json.JSONObject;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -110,11 +113,39 @@ public class MinagraphMessagingService extends FirebaseMessagingService {
         } else {
             builder = new Notification.Builder(this);
         }
+        String chain = data.get("chain");
         Intent launch = new Intent(this, MinagraphLauncherActivity.class)
                 .setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         PendingIntent open = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE);
-        manager.notify(id, 1, builder.setSmallIcon(R.drawable.ic_push_notification)
-                .setContentTitle(title).setContentText(data.get("body")).setContentIntent(open)
-                .setOnlyAlertOnce(true).setAutoCancel(true).build());
+        builder.setSmallIcon(R.drawable.ic_push_notification)
+                .setContentTitle(title)
+                .setContentText(data.get("body"))
+                .setContentIntent(open)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(true);
+
+        if (chain != null && !chain.isEmpty()) {
+            String[] fields = {"sender", "receiver", "creatorAccount", "coinbaseReceiverAccount", "address"};
+            String[] labels = {"Sender", "Receiver", "BP", "Coinbase", "Show Graph"};
+            Set<String> addresses = new HashSet<>();
+            for (int i = 0; i < fields.length && addresses.size() < 3; i++) {
+                String address = data.get(fields[i]);
+                if (address != null && !address.isEmpty() && addresses.add(address)) {
+                    builder.addAction(new Notification.Action.Builder(
+                            null, labels[i], openGraph(chain, address)).build());
+                }
+            }
+        }
+        manager.notify(id, 1, builder.build());
+    }
+
+    private PendingIntent openGraph(String chain, String address) {
+        Uri url = Uri.parse("https://webapp.minagraph.com/").buildUpon()
+                .appendQueryParameter("chain", chain)
+                .appendQueryParameter("address", address)
+                .build();
+        Intent launch = new Intent(this, MinagraphLauncherActivity.class)
+                .setAction(Intent.ACTION_VIEW).setData(url);
+        return PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE);
     }
 }
