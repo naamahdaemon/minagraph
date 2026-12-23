@@ -518,6 +518,28 @@
       font-size: 12px;
     }
 
+    .android-notification-activation {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 10px;
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      max-width: calc(100vw - 20px);
+      padding: 8px 14px;
+      border: 1px solid #4fc3f7;
+      border-radius: 8px;
+      background: #193643;
+      color: #fff;
+      font: 600 13px 'Coda', sans-serif;
+      text-decoration: none;
+    }
+
+    .android-notification-activation:hover,
+    .android-notification-activation:focus-visible {
+      background: #284f60;
+    }
+
     @media screen and (min-width: 1180px) {
       #controls > .command-button {
         flex-basis: 118px;
