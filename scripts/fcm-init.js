@@ -20,9 +20,13 @@ if (androidRegistration) {
   history.replaceState(history.state, "", window.location.pathname + window.location.search);
   const link = document.createElement("a");
   link.textContent = "Enable Android notifications";
-  link.className = "control-button command-button";
+  link.className = "android-notification-activation";
   const query = new URLSearchParams({ installationId, userId: getOrCreateUserId() });
   link.href = `intent://push-registration?${query}#Intent;scheme=minagraph;package=com.minagraph.app;end`;
+  link.addEventListener("click", () => {
+    // Let Chrome follow the Android intent before removing the one-time link.
+    window.setTimeout(() => link.remove(), 0);
+  }, { once: true });
   document.getElementById("notification-button")?.after(link);
 }
 
