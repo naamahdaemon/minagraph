@@ -2,6 +2,10 @@ plugins {
     id "com.android.application"
 }
 
+if (file("google-services.json").isFile()) {
+    apply plugin: "com.google.gms.google-services"
+}
+
 def uploadKeystorePath = System.getenv("MINAGRAPH_UPLOAD_KEYSTORE")
 def uploadKeystorePassword = System.getenv("MINAGRAPH_KEYSTORE_PASSWORD")
 def uploadKeyPassword = System.getenv("MINAGRAPH_KEY_PASSWORD")
@@ -18,6 +22,7 @@ android {
         targetSdk 36
         versionCode releaseVersionCode.get().toInteger()
         versionName releaseVersionName.get()
+        resValue "string", "fcm_registration_key", System.getenv("MINAGRAPH_FCM_REGISTRATION_KEY") ?: ""
     }
 
     signingConfigs {
@@ -43,4 +48,5 @@ android {
 
 dependencies {
     implementation "com.google.androidbrowserhelper:androidbrowserhelper:2.7.2"
+    implementation "com.google.firebase:firebase-messaging:26.0.3"
 }

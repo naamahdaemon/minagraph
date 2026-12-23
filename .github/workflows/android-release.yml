@@ -63,6 +63,8 @@ jobs:
           MINAGRAPH_KEY_PASSWORD: ${{ secrets.MINAGRAPH_KEY_PASSWORD }}
           MINAGRAPH_VERSION_NAME: ${{ inputs.version_name }}
           MINAGRAPH_VERSION_CODE: ${{ steps.version.outputs.code }}
+          MINAGRAPH_GOOGLE_SERVICES_JSON: ${{ secrets.MINAGRAPH_GOOGLE_SERVICES_JSON }}
+          MINAGRAPH_FCM_REGISTRATION_KEY: ${{ secrets.MINAGRAPH_FCM_REGISTRATION_KEY }}
         run: |
           : "${MINAGRAPH_UPLOAD_KEYSTORE_BASE64:?Missing upload keystore secret}"
           : "${MINAGRAPH_KEYSTORE_PASSWORD:?Missing keystore password secret}"
@@ -71,6 +73,9 @@ jobs:
           trap 'rm -f -- "$MINAGRAPH_UPLOAD_KEYSTORE"' EXIT
           printf '%s' "$MINAGRAPH_UPLOAD_KEYSTORE_BASE64" | base64 --decode > "$MINAGRAPH_UPLOAD_KEYSTORE"
           unset MINAGRAPH_UPLOAD_KEYSTORE_BASE64
+          : "${MINAGRAPH_GOOGLE_SERVICES_JSON:?Missing Firebase Android client configuration}"
+          : "${MINAGRAPH_FCM_REGISTRATION_KEY:?Missing FCM registration key}"
+          printf '%s' "$MINAGRAPH_GOOGLE_SERVICES_JSON" > app/google-services.json
           gradle --no-daemon :app:lintRelease :app:assembleRelease :app:bundleRelease
       - name: Verify and package signed files
         env:
